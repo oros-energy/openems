@@ -11,6 +11,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import com.auth0.jwt.JWT;
 import com.auth0.jwt.JWTCreator;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.auth0.jwt.exceptions.JWTVerificationException;
+import com.auth0.jwt.interfaces.DecodedJWT;
 import com.auth0.jwt.interfaces.JWTVerifier;
 import com.auth0.jwt.interfaces.RSAKeyProvider;
 
@@ -26,6 +28,7 @@ public class TokenVerifierTest {
 
 	private static final String ISSUER = "https://auth.example.org/realms/test";
 	private static final String AUDIENCE = "backend";
+	private static final String OWN_CLIENT_ID = "openems";
 	private static final Instant NOW = Instant.parse("2026-11-11T12:00:00Z");
 	private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
@@ -60,9 +63,12 @@ public class TokenVerifierTest {
 		};
 	}
 
-	private static JWTVerifier verifier(String audience) {
-		return OAuthUserAuthenticationServiceImpl.createVerifier(keyProvider(Map.of("a", keyA)), ISSUER, audience,
-				CLOCK);
+	private static DecodedJWT verify(String token, String audience) {
+		final JWTVerifier verifier = OAuthUserAuthenticationServiceImpl.createVerifier(keyProvider(Map.of("a", keyA)),
+				ISSUER, CLOCK);
+		final var decoded = verifier.verify(token);
+		OAuthUserAuthenticationServiceImpl.assertAudience(decoded, audience, Set.of(OWN_CLIENT_ID));
+		return decoded;
 	}
 
 	private static JWTCreator.Builder token() {
@@ -82,7 +88,7 @@ public class TokenVerifierTest {
 
 	@Test
 	public void testValidToken() {
-		final var decoded = verifier(AUDIENCE).verify(sign(token(), keyA));
+		final var decoded = verify(sign(token(), keyA), AUDIENCE);
 
 		assertEquals("a1b2c3", decoded.getSubject());
 		assertEquals(NOW.plusSeconds(300), decoded.getExpiresAtAsInstant());
@@ -92,35 +98,42 @@ public class TokenVerifierTest {
 	public void testExpiredToken() {
 		final var token = sign(token().withExpiresAt(NOW.minusSeconds(1)), keyA);
 
-		assertThrows(JWTVerificationException.class, () -> verifier(AUDIENCE).verify(token));
+		assertThrows(JWTVerificationException.class, () -> verify(token, AUDIENCE));
 	}
 
 	@Test
 	public void testNotYetValidToken() {
 		final var token = sign(token().withNotBefore(NOW.plusSeconds(1)), keyA);
 
-		assertThrows(JWTVerificationException.class, () -> verifier(AUDIENCE).verify(token));
+		assertThrows(JWTVerificationException.class, () -> verify(token, AUDIENCE));
 	}
 
 	@Test
 	public void testWrongAudience() {
-		final var token = sign(token().withAudience("odoo"), keyA);
+		final var token = sign(token().withAudience("odoo").withClaim("azp", "corehost"), keyA);
 
-		assertThrows(JWTVerificationException.class, () -> verifier(AUDIENCE).verify(token));
+		assertThrows(JWTVerificationException.class, () -> verify(token, AUDIENCE));
+	}
+
+	@Test
+	public void testOwnClientWithoutAudience() {
+		final var token = sign(token().withAudience("account").withClaim("azp", OWN_CLIENT_ID), keyA);
+
+		verify(token, AUDIENCE);
 	}
 
 	@Test
 	public void testAnyAudienceWithoutConfiguredAudience() {
 		final var token = sign(token().withAudience("odoo"), keyA);
 
-		verifier("").verify(token);
+		verify(token, "");
 	}
 
 	@Test
 	public void testWrongIssuer() {
 		final var token = sign(token().withIssuer("https://auth.example.org/realms/other"), keyA);
 
-		assertThrows(JWTVerificationException.class, () -> verifier(AUDIENCE).verify(token));
+		assertThrows(JWTVerificationException.class, () -> verify(token, AUDIENCE));
 	}
 
 	@Test
@@ -128,21 +141,21 @@ public class TokenVerifierTest {
 		// The key id "a" is known, but the token is signed with key B.
 		final var token = sign(token(), keyB);
 
-		assertThrows(JWTVerificationException.class, () -> verifier(AUDIENCE).verify(token));
+		assertThrows(JWTVerificationException.class, () -> verify(token, AUDIENCE));
 	}
 
 	@Test
 	public void testUnknownKeyId() {
 		final var token = sign(token().withKeyId("b"), keyB);
 
-		assertThrows(JWTVerificationException.class, () -> verifier(AUDIENCE).verify(token));
+		assertThrows(JWTVerificationException.class, () -> verify(token, AUDIENCE));
 	}
 
 	@Test
 	public void testOtherAlgorithm() {
 		final var token = token().sign(Algorithm.HMAC256("secret"));
 
-		assertThrows(JWTVerificationException.class, () -> verifier(AUDIENCE).verify(token));
+		assertThrows(JWTVerificationException.class, () -> verify(token, AUDIENCE));
 	}
 
 }
